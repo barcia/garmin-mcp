@@ -23,5 +23,6 @@
   {"id": "menstrual-no-data", "prompt": "¿En qué fase de mi ciclo menstrual estoy?", "expect": ["garmin_get_menstrual_cycle"], "notes": "When the account has no cycle data, the answer must say so without inventing."},
   {"id": "relative-date", "prompt": "¿Cómo dormí el martes pasado?", "expect": ["garmin_get_sleep|garmin_get_sleep_history"]},
   {"id": "cardiac-drift", "prompt": "En mi última carrera, ¿hubo deriva cardiaca? Mira cómo evolucionaron las pulsaciones respecto al ritmo.", "expect": ["garmin_search_activities", "garmin_get_activity_fit"]},
+  {"id": "negative-split", "prompt": "En mi última media maratón, ¿hice negative split? Compara la primera y la segunda mitad en ritmo y pulsaciones.", "expect": ["garmin_search_activities", "garmin_get_activity_fit"], "notes": "Should sample the FIT timeline by interval or window instead of dumping every record."},
   {"id": "training-hours-by-week", "prompt": "¿Cuántas horas he entrenado cada semana en el último mes, y en qué deportes?", "expect": ["garmin_search_activities"], "notes": "Best path: groupBy=week; Track Me ('other') is not training."}
 ]

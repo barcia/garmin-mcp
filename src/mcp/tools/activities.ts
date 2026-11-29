@@ -242,17 +242,40 @@ export function registerActivityTools({ server, garmin, today }: ToolContext) {
     {
       title: "Decode activity file",
       description:
-        "Download an activity's original FIT file and decode it: sessions, laps, distanceSplits (per-km splits with pace, average HR and ascent, computed from every record; time while the watch was paused is excluded, walk breaks are not; the last split may be shorter), Garmin's own splits (run/walk, intervals), time in zones (seconds per zone, from zone 0 below zone 1; hrZoneHighBoundary gives the bpm limits used), devices and events. Coordinates are in degrees. FIT cadence is per leg: double it for running steps per minute. Set includeRecords for the timeline as a table (elapsedSeconds, distance m, speed m/s, heartRate, cadence, power, altitude m, lat/lon, temperature), evenly downsampled to maxRecords rows.",
+        "Download an activity's original FIT file and decode it: sessions, laps, distanceSplits (per-km splits with pace, average HR, cadence, power and ascent, computed from every record; time while the watch was paused is excluded, walk breaks are not; the last split may be shorter), Garmin's own splits (run/walk, intervals), time in zones (seconds per zone, from zone 0 below zone 1; hrZoneHighBoundary gives the bpm limits used), devices and events. Coordinates are in degrees. FIT cadence is per leg: double it for running steps per minute. The timeline is off by default: set includeRecords for one row per record (elapsedSeconds, distance m, speed m/s, heartRate, cadence, power, altitude m, lat/lon, temperature), evenly downsampled to maxRecords rows, or sampleSeconds for time-weighted per-interval averages to analyse long activities compactly. Use window to inspect one section (second half, last 5 km) without downloading a smaller file. Pauses (gaps over 30 s) are excluded from split and sampled times and distances.",
       inputSchema: z.object({
         activityId,
-        includeRecords: z.boolean().default(false).describe("Include the record timeline as a table."),
+        includeRecords: z
+          .boolean()
+          .default(false)
+          .describe("Include the record timeline as a table. sampleSeconds and window imply it."),
         maxRecords: z
           .number()
           .int()
           .min(10)
           .max(1000)
           .default(200)
-          .describe("Maximum timeline rows when includeRecords is set; the timeline is evenly downsampled."),
+          .describe("Maximum timeline rows (or sampled buckets); the timeline is evenly downsampled above it."),
+        sampleSeconds: z
+          .number()
+          .int()
+          .min(1)
+          .max(3600)
+          .optional()
+          .describe(
+            "Aggregate the timeline into buckets of this many seconds instead of one row per record: durationSeconds and distanceMeters for the bucket, plus time-weighted averages of speed, heart rate, cadence, power, altitude and temperature. 60 gives a compact per-minute view of a long run; 300 or 600 is enough to compare halves. Implies includeRecords.",
+          ),
+        window: z
+          .object({
+            fromSeconds: z.number().int().nonnegative().optional().describe("First elapsed second to include."),
+            toSeconds: z.number().int().nonnegative().optional().describe("Last elapsed second to include."),
+            fromDistanceMeters: z.number().int().nonnegative().optional().describe("First cumulative distance to include, in metres."),
+            toDistanceMeters: z.number().int().nonnegative().optional().describe("Last cumulative distance to include, in metres."),
+          })
+          .optional()
+          .describe(
+            "Only include timeline records inside this window: elapsed seconds from the first record (the elapsedSeconds column) and/or cumulative distance. distanceSplits still cover the whole activity.",
+          ),
         splitDistanceMeters: z
           .number()
           .int()
@@ -263,15 +286,26 @@ export function registerActivityTools({ server, garmin, today }: ToolContext) {
       }),
       annotations: { title: "Decode activity file", ...READ_ONLY },
     },
-    ({ activityId, includeRecords, maxRecords, splitDistanceMeters }) =>
+    ({ activityId, includeRecords, maxRecords, sampleSeconds, window, splitDistanceMeters }) =>
       safely(async () => {
+        const start = window?.fromSeconds;
+        const end = window?.toSeconds;
+        if (start !== undefined && end !== undefined && start > end) {
+          return error("window.fromSeconds must be less than or equal to window.toSeconds.");
+        }
+        const fromDistance = window?.fromDistanceMeters;
+        const toDistance = window?.toDistanceMeters;
+        if (fromDistance !== undefined && toDistance !== undefined && fromDistance > toDistance) {
+          return error("window.fromDistanceMeters must be less than or equal to window.toDistanceMeters.");
+        }
+
         const archive = await garmin.getBytes(`/download-service/files/activity/${activityId}`);
         const files = unzipActivity(archive).filter(({ name }) => /\.fit$/i.test(name));
         if (files.length === 0) {
           return error("The activity file has no FIT data (it may have been imported as GPX or TCX).");
         }
         const decoded = files.map(({ name, data }) =>
-          decodeFit(name, data, { includeRecords, maxRecords, splitDistance: splitDistanceMeters }),
+          decodeFit(name, data, { includeRecords, maxRecords, splitDistance: splitDistanceMeters, sampleSeconds, window }),
         );
         return jsonResult(decoded.length === 1 ? decoded[0] : decoded);
       }),

@@ -49,7 +49,7 @@ On top of forwarding API calls, the server shapes the responses so a model reads
   - Epoch timestamps become ISO 8601 and decimals are rounded.
   - Sample arrays are left out unless requested (`includeSamples`), and each result is capped at about 100,000 characters.
 - **Fixed units:** Garmin sends weight and body composition in grams although its reference says kilograms; the server returns kilograms.
-- **Decoded FIT files:** `garmin_get_activity_fit` downloads the original ZIP and decodes it with Garmin's [official FIT SDK](https://github.com/garmin/fit-javascript-sdk). It returns sessions, laps, per-kilometre splits computed from every record, Garmin's own splits, time in zones and, on request, the timeline as a table.
+- **Decoded FIT files:** `garmin_get_activity_fit` downloads the original ZIP and decodes it with Garmin's [official FIT SDK](https://github.com/garmin/fit-javascript-sdk). It returns sessions, laps, per-kilometre splits computed from every record (pace, average heart rate, cadence, power and ascent), Garmin's own splits, time in zones and, on request, the timeline. Long runs stay within one result: `sampleSeconds` averages the timeline into per-minute or per-five-minute buckets (moving time and distance covered, plus time-weighted heart rate, pace, cadence, power, altitude and ascent), and `window` restricts the timeline to an elapsed-time or distance range, such as the second half or the last 5 km. Pauses (gaps over 30 s) are left out of split and bucket time and distance.
 - **Actionable errors:** Garmin failures (expired key, invalid range, 429…) reach the model as tool errors that say how to fix them.
 - **"Today" in your time zone:** set by `TIMEZONE`. The server instructions include today's date and weekday.
 
@@ -77,7 +77,7 @@ There is one tool per Personal API endpoint (26), with every documented paramete
 | `garmin_search_activities` | Search with every Garmin filter; with `groupBy`, totals per week, month or range and sport | `activitylist-service/activities/search` |
 | `garmin_get_activity` | Full summary of one activity and its splits | `activity-service/activity/{id}` |
 | `garmin_get_activity_workouts` | Structured workout performed during the activity | `activity-service/activity/{id}/workouts` |
-| `garmin_get_activity_fit` | The decoded FIT file: sessions, laps, per-km splits, zones and timeline | `download-service/files/activity/{id}` |
+| `garmin_get_activity_fit` | The decoded FIT file: sessions, laps, per-km splits, zones and, on request, a raw or sampled timeline | `download-service/files/activity/{id}` |
 | `garmin_get_wellness_activities` | Wellness activities in a range | `wellnessactivity-service/activity/summary/range` |
 | **Body** | | |
 | `garmin_get_weight` | Weight summary per day, range average and neighbouring weigh-ins | `weight-service/weight/range` |
@@ -220,9 +220,9 @@ Scripts:
   - the full OAuth flow, and that the consent page refuses requests without this Access application's identity;
   - range splitting and search filters;
   - compact views, aggregations and the kilogram conversion;
-  - a real FIT file generated with the SDK's encoder.
+  - the FIT decoder: real FIT files generated with the SDK's encoder, including a half-marathon-length activity, pauses and interval sampling.
 - **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `pnpm typecheck` and `pnpm test` on every push to `main` and every pull request. It does not deploy.
-- **Evals:** `evals/prompts.json` holds 25 realistic questions: sleep, recovery, trends, training, totals, and cases with no data or out of scope. They are in Spanish on purpose, plus one in English, to test a non-English user. `evals/run.mjs` runs them through Claude Code in headless mode against a running server, with no tools other than this MCP. It records which tools the model chose, errors, sizes and the answer. It needs the Claude CLI signed in. Results contain your data and go to `evals/results/`, which is git-ignored.
+- **Evals:** `evals/prompts.json` holds 26 realistic questions: sleep, recovery, trends, training, totals, and cases with no data or out of scope. They are in Spanish on purpose, plus one in English, to test a non-English user. `evals/run.mjs` runs them through Claude Code in headless mode against a running server, with no tools other than this MCP. It records which tools the model chose, errors, sizes and the answer. It needs the Claude CLI signed in. Results contain your data and go to `evals/results/`, which is git-ignored.
 
   ```bash
   pnpm evals --base http://localhost:8787 --model sonnet
