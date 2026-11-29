@@ -1,10 +1,11 @@
-import { Encoder, Profile } from "@garmin/fitsdk";
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { zipSync } from "fflate";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import worker from "../src";
 import { handleAuthorize } from "../src/auth/authorize";
+import { MAX_RESULT_CHARS } from "../src/mcp/result";
+import { fitActivity } from "./fit-activity";
 import { mockGarmin } from "./helpers";
 
 const BASE = "https://garmin-mcp.example.com";
@@ -280,32 +281,6 @@ describe("activity files", () => {
   let garmin: ReturnType<typeof mockGarmin> | undefined;
   afterEach(() => garmin?.restore());
 
-  /** A small FIT activity: 600 one-second records at a fixed test location, one lap, one session. */
-  function fitActivity(): Uint8Array {
-    const start = new Date("2026-11-01T08:00:00Z");
-    const at = (seconds: number) => new Date(start.getTime() + seconds * 1000);
-    const semicircles = (degrees: number) => Math.round(degrees * (2 ** 31 / 180));
-    const mesgNum = Profile.MesgNum as Record<"FILE_ID" | "RECORD" | "LAP" | "SESSION" | "ACTIVITY", number>;
-    const encoder = new Encoder();
-    // Generic so each message literal keeps its own fields; onMesg() is typed with the base Mesg.
-    const write = <T extends object>(num: number, mesg: T) => encoder.onMesg(num, mesg);
-    write(mesgNum.FILE_ID, { type: "activity", manufacturer: "development", product: 1, timeCreated: start });
-    for (let second = 0; second < 600; second++) {
-      write(mesgNum.RECORD, {
-        timestamp: at(second),
-        heartRate: 140,
-        distance: second * 3,
-        positionLat: semicircles(48.8584),
-        positionLong: semicircles(2.2945),
-      });
-    }
-    const totals = { startTime: start, totalElapsedTime: 600, totalTimerTime: 600, totalDistance: 1800 };
-    write(mesgNum.LAP, { timestamp: at(600), ...totals });
-    write(mesgNum.SESSION, { timestamp: at(600), sport: "running", avgHeartRate: 140, ...totals });
-    write(mesgNum.ACTIVITY, { timestamp: at(600), numSessions: 1, totalTimerTime: 600 });
-    return encoder.close();
-  }
-
   it("unzips and decodes the FIT file, downsampling the timeline", async () => {
     const archive = zipSync({ "123_ACTIVITY.fit": fitActivity() });
     garmin = mockGarmin(() => new Response(archive, { headers: { "content-type": "application/x-zip-compressed" } }));
@@ -335,5 +310,133 @@ describe("activity files", () => {
     const result = await callTool("garmin_get_activity_fit", { activityId: 123 });
     expect(result.isError).toBe(true);
     expect(result.content[0]!.text).toMatch(/no FIT data/);
+  });
+
+  it("samples a half-marathon into one-minute buckets that fit in one result", async () => {
+    // 7,200 one-second records, 21.1 km at 2.93 m/s, with cardiac drift in the second half.
+    const archive = zipSync({
+      "456_ACTIVITY.fit": fitActivity({
+        seconds: 7200,
+        speed: 2.93,
+        heartRate: (second) => 140 + Math.floor(second / 2400) * 4,
+        cadence: () => 170,
+        power: () => 250,
+        altitude: (second) => 40 + second / 100,
+      }),
+    });
+    garmin = mockGarmin(() => new Response(archive));
+
+    const result = await callTool("garmin_get_activity_fit", { activityId: 456, sampleSeconds: 60 });
+    const decoded = JSON.parse(result.content.at(-1)!.text);
+
+    expect(decoded.samplingSeconds).toBe(60);
+    expect(decoded.recordCount).toBe(7200);
+    const { columns, rows } = decoded.records;
+    // 120 compact buckets instead of 7,200 rows, within the size cap.
+    expect(rows).toHaveLength(120);
+    expect(columns).toEqual([
+      "elapsedSeconds",
+      "distance",
+      "durationSeconds",
+      "distanceMeters",
+      "speed",
+      "heartRate",
+      "cadence",
+      "power",
+      "altitude",
+      "ascentMeters",
+      "lat",
+      "lon",
+    ]);
+    expect(result.content.at(-1)!.text.length).toBeLessThan(MAX_RESULT_CHARS);
+
+    const column = (name: string) => columns.indexOf(name);
+    const total = (name: string) =>
+      rows.reduce((sum: number, row: unknown[]) => sum + (row[column(name)] as number), 0);
+    // 7,199 one-second intervals at 2.93 m/s: distance and time stay aligned across buckets.
+    expect(total("distanceMeters")).toBeGreaterThan(20_900);
+    expect(total("distanceMeters")).toBeLessThan(21_200);
+    expect(total("durationSeconds")).toBe(7199);
+    expect(rows.slice(0, -1).every((row: unknown[]) => row[column("durationSeconds")] === 60)).toBe(true);
+    expect(rows.at(-1)![column("durationSeconds")]).toBe(59);
+
+    const averageHeartRate = (slice: unknown[][]) =>
+      slice.reduce((sum, row) => sum + (row[column("heartRate")] as number), 0) / slice.length;
+    // Comparing halves, the acceptance scenario, needs no extra request.
+    expect(averageHeartRate(rows.slice(60))).toBeGreaterThan(averageHeartRate(rows.slice(0, 60)) + 4);
+    expect(decoded.distanceSplits[0]).toMatchObject({ avgCadence: 170, avgPower: 250 });
+    expect(decoded.distanceSplits).toHaveLength(22);
+  });
+
+  it("limits the timeline to a requested window", async () => {
+    const archive = zipSync({ "456_ACTIVITY.fit": fitActivity({ seconds: 7200, speed: 2.93 }) });
+    garmin = mockGarmin(() => new Response(archive));
+
+    const result = await callTool("garmin_get_activity_fit", {
+      activityId: 456,
+      maxRecords: 500,
+      window: { fromSeconds: 3600, toDistanceMeters: 15_000 },
+    });
+    const decoded = JSON.parse(result.content.at(-1)!.text);
+
+    expect(decoded.recordWindow).toMatchObject({ fromSeconds: 3600, toDistanceMeters: 15_000 });
+    expect(decoded.recordWindow.matchedRecords).toBe(1520);
+    const { columns, rows } = decoded.records;
+    const elapsed = (row: unknown[]) => row[columns.indexOf("elapsedSeconds")] as number;
+    // 500 rows sampled from the 1,520 records of the afternoon 15 km.
+    expect(rows).toHaveLength(500);
+    expect(elapsed(rows[0]!)).toBe(3600);
+    expect(elapsed(rows.at(-1)!)).toBe(5119);
+    // Splits still describe the whole activity.
+    expect(decoded.distanceSplits).toHaveLength(22);
+  });
+
+  it("excludes pauses from splits and sampled buckets", async () => {
+    // 60 s without records after second 200: paused, so neither time nor distance counts.
+    const archive = zipSync({ "789_ACTIVITY.fit": fitActivity({ seconds: 600, speed: 3, pauses: [[200, 260]] }) });
+    garmin = mockGarmin(() => new Response(archive));
+
+    const sampled = JSON.parse(
+      (await callTool("garmin_get_activity_fit", { activityId: 789, sampleSeconds: 60 })).content.at(-1)!.text,
+    );
+    expect(sampled.recordCount).toBe(540);
+    const { columns, rows } = sampled.records;
+    const column = (name: string) => columns.indexOf(name);
+    const total = (name: string) =>
+      rows.reduce((sum: number, row: unknown[]) => sum + (row[column(name)] as number), 0);
+    expect(total("durationSeconds")).toBe(538);
+    expect(total("distanceMeters")).toBe(1614);
+    const bucket = (start: number) => rows.find((row: unknown[]) => row[0] === start)!;
+    expect(bucket(180)[column("durationSeconds")]).toBe(19);
+    expect(bucket(240)[column("durationSeconds")]).toBe(40);
+
+    const decoded = JSON.parse((await callTool("garmin_get_activity_fit", { activityId: 789 })).content.at(-1)!.text);
+    expect(decoded.distanceSplits.map((split: { seconds: number }) => split.seconds)).toEqual([333, 205]);
+    expect(decoded.distanceSplits.map((split: { distanceMeters: number }) => split.distanceMeters)).toEqual([1000, 614]);
+  });
+
+  it("reports non-FIT downloads instead of failing", async () => {
+    garmin = mockGarmin(() => new Response(new TextEncoder().encode("<gpx/>")));
+    const result = await callTool("garmin_get_activity_fit", { activityId: 123 });
+    expect(result.isError).not.toBe(true);
+    const decoded = JSON.parse(result.content.at(-1)!.text);
+    expect(decoded.errors[0]).toMatch(/Not a FIT file/);
+    expect(decoded.recordCount).toBe(0);
+  });
+
+  it("returns download failures as tool errors", async () => {
+    garmin = mockGarmin(() => new Response(null, { status: 404 }));
+    const result = await callTool("garmin_get_activity_fit", { activityId: 123 });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toMatch(/nothing at this address/);
+  });
+
+  it("rejects an inverted window before downloading", async () => {
+    const result = await callTool("garmin_get_activity_fit", {
+      activityId: 123,
+      window: { fromSeconds: 600, toSeconds: 100 },
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toMatch(/window\.fromSeconds/);
   });
 });
