@@ -18,6 +18,30 @@ export interface FitDecodeOptions {
   splitDistance: number;
 }
 
+export interface HrZone {
+  /** Zone number as Garmin labels it: 1 for the first zone. */
+  zone: number;
+  seconds: number;
+  /** Inclusive lower bound in bpm. */
+  minBpm?: number;
+  /** Inclusive upper bound in bpm. */
+  maxBpm?: number;
+}
+
+export interface HrZoneConfig {
+  /** Raw `hrCalcType`: percentMaxHr, percentHrr, percentLthr or custom. */
+  basis?: string;
+  zones: HrZone[];
+  /**
+   * Seconds below the first zone. FIT stores this in `timeInHrZone[0]`; Garmin
+   * Connect does not show it, so it is reported separately.
+   */
+  belowFirstZoneSeconds?: number;
+  maxHeartRate?: number;
+  restingHeartRate?: number;
+  thresholdHeartRate?: number;
+}
+
 export interface DecodedFitFile {
   fileName: string;
   errors?: string[];
@@ -29,6 +53,7 @@ export interface DecodedFitFile {
   splits?: unknown[];
   splitSummaries?: unknown[];
   timeInZone?: unknown[];
+  hrZones?: HrZoneConfig | null;
   devices?: unknown[];
   events?: unknown[];
   recordCount: number;
@@ -79,6 +104,7 @@ export function decodeFit(fileName: string, data: Uint8Array, options: FitDecode
     splits: all(messages.splitMesgs),
     splitSummaries: all(messages.splitSummaryMesgs),
     timeInZone: messages.timeInZoneMesgs,
+    hrZones: sessionHrZones(messages.timeInZoneMesgs),
     devices: uniqueDevices(messages.deviceInfoMesgs ?? []),
     events: messages.eventMesgs?.filter((event) => event.event !== "timer" || event.eventType !== "start"),
     recordCount: records.length,
@@ -88,6 +114,64 @@ export function decodeFit(fileName: string, data: Uint8Array, options: FitDecode
 
 function isZip(bytes: Uint8Array): boolean {
   return bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+}
+
+/**
+ * Turn the session's `time_in_zone` message into labelled zones.
+ *
+ * FIT stores one message per session, lap and split. In the session message,
+ * `timeInHrZone[0]` is the time **below** zone 1 and `hrZoneHighBoundary` lists
+ * each zone's floor with the maximum heart rate last, so for a 194 bpm maximum
+ * and %HRmax it holds `[97, 116, 136, 155, 175, 194]`. Zone 1 is therefore
+ * 97-115 bpm, not "up to 97". Reading index `i` as zone `i` shifts every zone
+ * up by one, which makes moderate efforts look like zone 4.
+ *
+ * Verified against Garmin Connect's activity page: its per-zone times equal
+ * `timeInHrZone[1..n]` and its displayed ranges match the floors above.
+ *
+ * Returns `null` when there is no session message, and leaves `zones` empty
+ * when the file has times but no boundaries (labelling them would be a guess).
+ */
+export function sessionHrZones(messages: unknown[] | undefined): HrZoneConfig | null {
+  const list = (messages ?? []) as Array<Record<string, unknown>>;
+  const session =
+    list.find((message) => message.referenceMesg === "session" && Number(message.referenceIndex ?? 0) === 0) ??
+    list.find((message) => message.referenceMesg === "session");
+  if (!session || !Array.isArray(session.timeInHrZone)) return null;
+
+  const times = (session.timeInHrZone as unknown[]).map((value) => {
+    const numeric = Number(value);
+    return Number.isFinite(numeric) && numeric > 0 ? Math.round(numeric) : 0;
+  });
+  const bounds = Array.isArray(session.hrZoneHighBoundary)
+    ? (session.hrZoneHighBoundary as unknown[]).map((value) => Number(value)).filter((value) => Number.isFinite(value))
+    : [];
+  const floors = bounds.length > 1 ? bounds.slice(0, bounds.length - 1) : [];
+  const maxHeartRate = positive(session.maxHeartRate) ?? (bounds.length > 1 ? bounds.at(-1) : undefined);
+
+  const zones: HrZone[] = floors.map((floor, index) => {
+    const next = floors[index + 1];
+    return {
+      zone: index + 1,
+      seconds: times[index + 1] ?? 0,
+      minBpm: floor,
+      ...(next !== undefined ? { maxBpm: next - 1 } : maxHeartRate !== undefined ? { maxBpm: maxHeartRate } : {}),
+    };
+  });
+
+  return {
+    ...(typeof session.hrCalcType === "string" && { basis: session.hrCalcType }),
+    zones,
+    ...(times[0] !== undefined && { belowFirstZoneSeconds: times[0] }),
+    ...(maxHeartRate !== undefined && { maxHeartRate }),
+    ...(positive(session.restingHeartRate) !== undefined && { restingHeartRate: positive(session.restingHeartRate) }),
+    ...(positive(session.thresholdHeartRate) !== undefined && { thresholdHeartRate: positive(session.thresholdHeartRate) }),
+  };
+}
+
+function positive(value: unknown): number | undefined {
+  const numeric = typeof value === "number" ? value : Number.NaN;
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : undefined;
 }
 
 /** FIT stores coordinates as semicircles; convert every `*Lat` / `*Long` field to degrees. */
