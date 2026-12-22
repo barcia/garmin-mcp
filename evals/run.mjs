@@ -32,10 +32,8 @@ const prompts = JSON.parse(readFileSync(join(root, "evals/prompts.json"), "utf8"
 const outDir = join(root, "evals/results", new Date().toISOString().replace(/[:.]/g, "-"));
 mkdirSync(outDir, { recursive: true });
 
-/** OAuth as a regular client would: dynamic registration, consent with the owner password, PKCE. */
+/** OAuth as a regular client would: dynamic registration, consent (`wrangler dev` simulates Access), PKCE. */
 async function accessToken() {
-  const password = readFileSync(join(root, ".env"), "utf8").match(/^OWNER_PASSWORD=(.*)$/m)?.[1];
-  if (!password) throw new Error("OWNER_PASSWORD is missing from .env");
   const redirect = "http://localhost:9999/callback";
   const b64 = (buffer) => buffer.toString("base64url");
   const post = (path, body, headers = {}) => fetch(`${base}${path}`, { method: "POST", redirect: "manual", headers, body });
@@ -59,7 +57,7 @@ async function accessToken() {
   const consent = await fetch(`${base}/authorize?${query}`);
   const handle = (await consent.text()).match(/name="handle" value="([^"]+)"/)?.[1];
   const cookie = consent.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
-  const approval = await post(`/authorize?${query}`, new URLSearchParams({ handle, decision: "approve", password }), {
+  const approval = await post(`/authorize?${query}`, new URLSearchParams({ handle, decision: "approve" }), {
     cookie,
     "content-type": "application/x-www-form-urlencoded",
   });

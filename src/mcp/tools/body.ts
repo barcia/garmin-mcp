@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { type ToolContext, READ_ONLY, dateRange, optionalDate, resolveRange } from "../context";
+import { type ToolContext, MAX_RANGE_DAYS, READ_ONLY, dateRange, fetchInWindows, optionalDate, resolveRange } from "../context";
 import { error, jsonResult, safely } from "../result";
-import { aggregate, period } from "../summaries";
+import { VO2_MAX_FIELDS, aggregate, period, summarizeVo2Max } from "../summaries";
 
 const WEIGH_IN_FIELDS = [
   "calendarDate",
@@ -42,7 +42,7 @@ export function inKilograms(value: unknown): unknown {
   return result;
 }
 
-/** Weight and body composition, fitness age and heart rate zones. */
+/** Weight and body composition, VO2 max, fitness age and heart rate zones. */
 export function registerBodyTools({ server, garmin, today }: ToolContext) {
   server.registerTool(
     "garmin_get_weight",
@@ -112,6 +112,44 @@ export function registerBodyTools({ server, garmin, today }: ToolContext) {
         return jsonResult(
           inKilograms(await garmin.getJson(`/goal-service/goal/user/effective/weightgoal/${range.start}/${range.end}`)),
         );
+      }),
+  );
+
+  server.registerTool(
+    "garmin_get_vo2_max",
+    {
+      title: "Get VO2 max",
+      description:
+        "Garmin's VO2 max estimates (ml/kg/min) for a range, one row per day that has one: cycling, rowing, and generic, which covers everything else (normally running and walking). Use it for the current VO2 max and for aerobic fitness trends: a note gives the latest value of each, and period=week or month averages them and adds …Min/…Max. Days without an estimate are not listed. Defaults to the last 90 days; up to 366 days.",
+      inputSchema: z.object({
+        ...dateRange,
+        period,
+        sport: z
+          .array(z.string())
+          .optional()
+          .describe("Only estimates from these sports, as upper-case FIT SDK names: RUNNING, WALKING, CYCLING, ROWING. Default: all."),
+      }),
+      annotations: { title: "Get VO2 max", ...READ_ONLY },
+    },
+    ({ period, sport, ...input }) =>
+      safely(async () => {
+        const range = resolveRange(today, input, { defaultDays: 90 });
+        if ("error" in range) return error(range.error);
+        // The per-request limit is undocumented; Garmin has been seen to reject ranges over 367 days.
+        const days = await fetchInWindows(range.start, range.end, MAX_RANGE_DAYS, (from, to) =>
+          garmin.getJson<Array<Record<string, unknown>>>(`/metrics-service/metrics/maxmet/daily/${from}/${to}`, { sport }),
+        );
+        const rows = days
+          .map(summarizeVo2Max)
+          .sort((a, b) => String(a.calendarDate).localeCompare(String(b.calendarDate)));
+        const latest = VO2_MAX_FIELDS.flatMap((field) => {
+          const row = rows.findLast((row) => typeof row[field] === "number");
+          return row ? [`${field} ${row[field]} on ${row.calendarDate}`] : [];
+        });
+        const note = latest.length
+          ? `Latest in this range: ${latest.join("; ")}.`
+          : `No VO2 max estimates between ${range.start} and ${range.end}. Try a longer or earlier range, or no sport filter; the watch only estimates it during some activities.`;
+        return jsonResult(aggregate(rows, period, { countKey: "readings", extremes: [...VO2_MAX_FIELDS] }), { note });
       }),
   );
 

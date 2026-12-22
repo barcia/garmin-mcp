@@ -70,6 +70,18 @@ export function summarizeSleep(night: Row): Row {
   };
 }
 
+/** The sections of Garmin's daily VO2 max record. `generic` is the one that is neither cycling nor rowing. */
+export const VO2_MAX_FIELDS = ["generic", "cycling", "rowing"] as const;
+
+/** One flat row per day, with the precise value when Garmin sends it and the rounded one otherwise. */
+export function summarizeVo2Max(day: Row): Row {
+  const value = (field: string) => path(day, field, "vo2MaxPreciseValue") ?? path(day, field, "vo2MaxValue");
+  return {
+    calendarDate: VO2_MAX_FIELDS.map((field) => path(day, field, "calendarDate")).find(Boolean),
+    ...Object.fromEntries(VO2_MAX_FIELDS.map((field) => [field, value(field)])),
+  };
+}
+
 /**
  * Average flat rows per week or month. Numeric fields become the mean over the
  * rows that have a value; timestamps and other fields are dropped. `countKey`

@@ -81,12 +81,14 @@ export function registerActivityTools({ server, garmin, today }: ToolContext) {
           .string()
           .optional()
           .describe(
-            "Parent activity type key, such as running, cycling, swimming, walking, hiking, fitness_equipment. A parent includes its subtypes (running also returns street_running, trail_running, treadmill_running).",
+            "Parent activity type key, such as running, cycling, swimming, walking, hiking, fitness_equipment. Must be a parent, not a subtype; it includes its subtypes (running also returns street_running, trail_running, treadmill_running). garmin_get_activity_types lists every key.",
           ),
         activitySubType: z
           .string()
           .optional()
-          .describe("Subtype key within activityType, such as trail_running, treadmill_running, road_biking, lap_swimming."),
+          .describe(
+            "Subtype key, such as trail_running, treadmill_running, road_biking, lap_swimming. If activityType is also set, it must be this subtype's parent.",
+          ),
         excludedActivitySubTypes: z.array(z.string()).optional().describe("Subtype keys to exclude."),
         eventType: z
           .enum(["race", "training", "recreation", "fitness", "specialEvent", "uncategorized"])
@@ -208,6 +210,30 @@ export function registerActivityTools({ server, garmin, today }: ToolContext) {
         return input.detail === "full"
           ? jsonResult(rows, { note, omit: ACTIVITY_NOISE })
           : jsonResult(rows.map(summarizeActivity), { note });
+      }),
+  );
+
+  server.registerTool(
+    "garmin_get_activity_types",
+    {
+      title: "List activity types",
+      description:
+        "Every activity type key Garmin supports, as an object of parent types with their subtypes. Parents are the valid activityType values of garmin_search_activities; subtypes are the valid activitySubType and excludedActivitySubTypes values. Use it when unsure of a key; it is a catalogue, not the user's own activities.",
+      inputSchema: z.object({}),
+      annotations: { title: "List activity types", ...READ_ONLY },
+    },
+    () =>
+      safely(async () => {
+        const types = await garmin.getJson<Array<{ key: string; parent?: string | null }>>(
+          "/activity-service/activity/activityTypes/simple",
+        );
+        if (!types) return jsonResult(types);
+        const byParent: Record<string, string[]> = {};
+        for (const { key, parent } of types) {
+          if (parent) (byParent[parent] ??= []).push(key);
+          else byParent[key] ??= [];
+        }
+        return jsonResult(byParent);
       }),
   );
 

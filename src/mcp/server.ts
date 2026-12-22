@@ -9,7 +9,7 @@ import { registerDailyTools } from "./tools/daily";
 import { registerProfileTools } from "./tools/profile";
 import { registerSleepTools } from "./tools/sleep";
 
-export const SERVER_INFO = { name: "garmin-mcp", title: "Garmin Connect", version: "0.1.0" } as const;
+export const SERVER_INFO = { name: "garmin-mcp", title: "Garmin Connect", version: "0.2.0" } as const;
 
 function instructions(date: string, timeZone: string): string {
   const weekday = new Date(`${date}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", timeZone: "UTC" });
@@ -19,10 +19,10 @@ Today is ${weekday} ${date} (${timeZone}); today's data is partial until the day
 
 Choosing tools:
 - One day at a glance: garmin_get_daily_summary, then garmin_get_sleep and garmin_get_hrv for recovery.
-- Trends: garmin_get_daily_summaries, garmin_get_sleep_history, garmin_get_hrv_history, garmin_get_steps, garmin_get_stress, garmin_get_body_battery. Long ranges are split into the windows Garmin allows automatically. For months or a year, use period=week or period=month on the daily and sleep summaries and on garmin_get_weigh_ins, and groupBy on garmin_search_activities for distance or time totals; don't add up rows yourself.
+- Trends: garmin_get_daily_summaries, garmin_get_sleep_history, garmin_get_hrv_history, garmin_get_steps, garmin_get_stress, garmin_get_body_battery, garmin_get_vo2_max. Long ranges are split into the windows Garmin allows automatically. For months or a year, use period=week or period=month on the daily and sleep summaries, garmin_get_weigh_ins and garmin_get_vo2_max, and groupBy on garmin_search_activities for distance or time totals; don't add up rows yourself.
 - Training: garmin_search_activities to find activities, garmin_get_activity for the summary and splits, garmin_get_activity_fit for laps and the second-by-second timeline.
 
-Units are metric unless noted: distance in metres, duration in seconds, speed in m/s, weight in kilograms. Timestamps are ISO 8601: fields ending in GMT are UTC; fields ending in Local are wall-clock time in the watch's time zone at that moment, which changes when the user travels. Bulky sample arrays are left out unless a tool's includeSamples/includeReadings/includeRecords option is set. The Personal API is read-only and has no training readiness, VO2 max, race predictions, devices, gear, courses or workout uploads; say so rather than estimating them. Fitness age (garmin_get_fitness_age) is the closest fitness indicator available.`;
+Units are metric unless noted: distance in metres, duration in seconds, speed in m/s, weight in kilograms. Timestamps are ISO 8601: fields ending in GMT are UTC; fields ending in Local are wall-clock time in the watch's time zone at that moment, which changes when the user travels. Bulky sample arrays are left out unless a tool's includeSamples/includeReadings/includeRecords option is set. The Personal API is read-only and has no training readiness, training status, race predictions, devices, gear, courses or workout uploads; say so rather than estimating them.`;
 }
 
 /** Build a fresh server per request (the handler is stateless). */
@@ -77,7 +77,7 @@ function registerPrompts(server: McpServer) {
           role: "user",
           content: {
             type: "text",
-            text: `Review my last ${weeks || "4"} weeks of training. Summarise weekly volume per sport (distance, time, sessions), intensity (heart rate, training effect, load), long sessions and key workouts, and how sleep and HRV evolved alongside. Point out risky ramps, missing recovery and what is going well.`,
+            text: `Review my last ${weeks || "4"} weeks of training. Summarise weekly volume per sport (distance, time, sessions), intensity (heart rate, training effect, load), long sessions and key workouts, and how sleep, HRV and VO2 max evolved alongside. Point out risky ramps, missing recovery and what is going well.`,
           },
         },
       ],

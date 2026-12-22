@@ -39,10 +39,10 @@ The Garmin key never leaves the Worker: MCP clients only receive OAuth tokens is
 
 On top of forwarding API calls, the server shapes the responses so a model reads them well:
 
-- **Long ranges:** date ranges are split into the windows each endpoint allows (28 days for steps and stress, 31 for sleep or Body Battery, 1 year for daily summaries) and the results are merged.
+- **Long ranges:** date ranges are split into the windows each endpoint allows (28 days for steps and stress, 31 for sleep or Body Battery, 1 year for daily summaries and VO2 max) and the results are merged.
 - **Compact views:** activity search and the daily and sleep histories return one row of key metrics by default; `detail=full` returns Garmin's complete response.
 - **Aggregation:**
-  - Daily, sleep and weigh-in histories average by week or month (`period`).
+  - Daily, sleep, weigh-in and VO2 max histories average by week or month (`period`).
   - Activity search totals by period and sport (`groupBy`), merging subtypes: street, trail and treadmill running all count as running.
 - **Clean output:**
   - Nulls and social noise are dropped.
@@ -55,7 +55,7 @@ On top of forwarding API calls, the server shapes the responses so a model reads
 
 ## Tools and prompts
 
-There is one tool per Personal API endpoint (26), with every documented parameter. All of them are read-only (`readOnlyHint`).
+There is one tool per Personal API endpoint (28), with every documented parameter. All of them are read-only (`readOnlyHint`).
 
 | Tool | Returns | Garmin endpoint |
 |---|---|---|
@@ -75,6 +75,7 @@ There is one tool per Personal API endpoint (26), with every documented paramete
 | `garmin_get_hrv_history` | HRV per day for a range | `hrv-service/hrv/daily` |
 | **Activities** | | |
 | `garmin_search_activities` | Search with every Garmin filter; with `groupBy`, totals per week, month or range and sport | `activitylist-service/activities/search` |
+| `garmin_get_activity_types` | Every activity type key and its subtypes, for the search filters | `activity-service/activity/activityTypes/simple` |
 | `garmin_get_activity` | Full summary of one activity and its splits | `activity-service/activity/{id}` |
 | `garmin_get_activity_workouts` | Structured workout performed during the activity | `activity-service/activity/{id}/workouts` |
 | `garmin_get_activity_fit` | The decoded FIT file: sessions, laps, per-km splits, zones and timeline | `download-service/files/activity/{id}` |
@@ -83,6 +84,7 @@ There is one tool per Personal API endpoint (26), with every documented paramete
 | `garmin_get_weight` | Weight summary per day, range average and neighbouring weigh-ins | `weight-service/weight/range` |
 | `garmin_get_weigh_ins` | Every weigh-in with body composition, or weekly or monthly averages with min and max | `weight-service/weight/all` |
 | `garmin_get_weight_goals` | Weight goals | `goal-service/goal/user/effective/weightgoal` |
+| `garmin_get_vo2_max` | VO2 max per day (generic, cycling, rowing), or weekly or monthly averages with min and max | `metrics-service/metrics/maxmet/daily` |
 | `garmin_get_fitness_age` | Fitness age and its components | `fitnessage-service/fitnessage/v2` |
 | `garmin_get_heart_rate_zones` | Heart rate zones configured per sport | `biometric-service/heartRateZones/v2` |
 | **Other** | | |
@@ -94,7 +96,7 @@ There is one tool per Personal API endpoint (26), with every documented paramete
 Prompts (shortcuts that clients show as commands):
 
 - `readiness_check`: how ready am I to train today? Combines sleep, HRV, Body Battery, resting heart rate, stress and recent load.
-- `training_review`: a review of recent weeks of training (volume, intensity, recovery).
+- `training_review`: a review of recent weeks of training (volume, intensity, recovery, VO2 max).
 
 ## Repository layout
 
@@ -222,7 +224,7 @@ Scripts:
   - compact views, aggregations and the kilogram conversion;
   - a real FIT file generated with the SDK's encoder.
 - **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `pnpm typecheck` and `pnpm test` on every push to `main` and every pull request. It does not deploy.
-- **Evals:** `evals/prompts.json` holds 25 realistic questions: sleep, recovery, trends, training, totals, and cases with no data or out of scope. They are in Spanish on purpose, plus one in English, to test a non-English user. `evals/run.mjs` runs them through Claude Code in headless mode against a running server, with no tools other than this MCP. It records which tools the model chose, errors, sizes and the answer. It needs the Claude CLI signed in. Results contain your data and go to `evals/results/`, which is git-ignored.
+- **Evals:** `evals/prompts.json` holds 26 realistic questions: sleep, recovery, trends, training, totals, and cases with no data or out of scope. They are in Spanish on purpose, plus one in English, to test a non-English user. `evals/run.mjs` runs them through Claude Code in headless mode against a running server, with no tools other than this MCP. It records which tools the model chose, errors, sizes and the answer. It needs the Claude CLI signed in. Results contain your data and go to `evals/results/`, which is git-ignored.
 
   ```bash
   pnpm evals --base http://localhost:8787 --model sonnet
@@ -314,7 +316,7 @@ The client opens `/authorize` in your browser: sign in with the code Access emai
 
 ## Limits
 
-- **What the Personal API doesn't offer:** Training Readiness, VO2 max, race predictions, devices, gear, courses, or uploading workouts. It is read-only and on demand, with no webhooks.
+- **What the Personal API doesn't offer:** Training Readiness, Training Status, race predictions, devices, gear, courses, or uploading workouts. It is read-only and on demand, with no webhooks.
 - **Rate limits:** Garmin publishes none. The server makes the requests for a range one after another, and `groupBy` scans at most 1,000 activities (10 requests).
 - **CPU:** decoding a long FIT file takes more than the 10 ms of CPU per request of the Workers Free plan. The heaviest FIT file tested in production used 157 ms and worked.
 - **Cost:** a single user's KV and Workers usage fits comfortably in Cloudflare's free tier.

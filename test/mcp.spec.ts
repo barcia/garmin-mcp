@@ -144,7 +144,7 @@ describe("MCP server", () => {
 
   it("exposes one read-only tool per Personal API endpoint", async () => {
     const { tools } = await rpc<{ tools: Array<{ name: string; annotations: Record<string, boolean> }> }>("tools/list");
-    expect(tools).toHaveLength(26);
+    expect(tools).toHaveLength(28);
     expect(tools.every((tool) => tool.name.startsWith("garmin_") && tool.annotations.readOnlyHint)).toBe(true);
   });
 
@@ -242,6 +242,64 @@ describe("MCP server", () => {
     expect(JSON.parse(result.content.at(-1)!.text)).toEqual([
       { month: "2026-02", weighIns: 2, weight: 76, weightMin: 75, weightMax: 77 },
     ]);
+  });
+
+  const vo2 = (calendarDate: string, vo2MaxPreciseValue: number | null, vo2MaxValue: number) => ({
+    calendarDate,
+    vo2MaxPreciseValue,
+    vo2MaxValue,
+  });
+
+  it("flattens VO2 max for a whole year in one request", async () => {
+    garmin = mockGarmin(() =>
+      Response.json([
+        { generic: vo2("2026-01-10", 50.4, 50), cycling: null, rowing: null },
+        { generic: null, cycling: vo2("2026-01-20", null, 47), rowing: null },
+      ]),
+    );
+    const result = await callTool("garmin_get_vo2_max", {
+      startDate: "2026-01-01",
+      endDate: "2027-01-01",
+      sport: ["RUNNING", "CYCLING"],
+    });
+    const calls = garmin.calls.filter((url) => url.pathname.includes("/maxmet/"));
+    expect(calls.map((url) => url.pathname)).toEqual(["/metrics-service/metrics/maxmet/daily/2026-01-01/2027-01-01"]);
+    expect(calls[0]!.searchParams.getAll("sport")).toEqual(["RUNNING", "CYCLING"]);
+    expect(result.content[0]!.text).toContain("generic 50.4 on 2026-01-10; cycling 47 on 2026-01-20");
+    expect(JSON.parse(result.content.at(-1)!.text)).toEqual([
+      { calendarDate: "2026-01-10", generic: 50.4 },
+      { calendarDate: "2026-01-20", cycling: 47 },
+    ]);
+  });
+
+  it("averages VO2 max per month and explains empty ranges", async () => {
+    garmin = mockGarmin(() =>
+      Response.json([{ generic: vo2("2026-01-10", 50, 50) }, { generic: vo2("2026-01-20", 51, 51) }]),
+    );
+    const range = { startDate: "2026-01-01", endDate: "2026-01-31" };
+    const monthly = await callTool("garmin_get_vo2_max", { ...range, period: "month" });
+    expect(JSON.parse(monthly.content.at(-1)!.text)).toEqual([
+      { month: "2026-01", readings: 2, generic: 50.5, genericMin: 50, genericMax: 51 },
+    ]);
+    garmin.restore();
+
+    garmin = mockGarmin(() => Response.json([]));
+    const empty = await callTool("garmin_get_vo2_max", range);
+    expect(empty.isError).toBeFalsy();
+    expect(empty.content[0]!.text).toMatch(/No VO2 max estimates/);
+  });
+
+  it("groups activity types under their parents", async () => {
+    garmin = mockGarmin(() =>
+      Response.json([
+        { key: "other", parent: null },
+        { key: "running", parent: null },
+        { key: "street_running", parent: "running" },
+        { key: "trail_running", parent: "running" },
+      ]),
+    );
+    const result = await callTool("garmin_get_activity_types");
+    expect(JSON.parse(result.content.at(-1)!.text)).toEqual({ other: [], running: ["street_running", "trail_running"] });
   });
 
   it("labels Body Battery levels with local times", async () => {
