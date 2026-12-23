@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { addDays, dateWindows, daysBetween, isValidDate, today } from "../src/garmin/dates";
-import { downsample } from "../src/garmin/fit";
+import { downsample, sessionHrZones } from "../src/garmin/fit";
 import { MAX_RESULT_CHARS, jsonResult } from "../src/mcp/result";
 import { activityTotals, aggregate, sportOf, summarizeSleep } from "../src/mcp/summaries";
 
@@ -70,6 +70,58 @@ describe("downsample", () => {
   it("keeps the first and last items", () => {
     const sample = downsample([...Array(1000).keys()], 5);
     expect(sample).toEqual([0, 250, 500, 749, 999]);
+  });
+});
+
+describe("FIT heart-rate zones", () => {
+  it("labels zones from the floors, with the first array slot below zone 1", () => {
+    const config = sessionHrZones([
+      {
+        referenceMesg: "session",
+        referenceIndex: 0,
+        hrCalcType: "percentMaxHr",
+        maxHeartRate: 194,
+        timeInHrZone: [22.07, 47.286, 655.887, 4684.172, 0, 0, 0],
+        hrZoneHighBoundary: [97, 116, 136, 155, 175, 194],
+      },
+      { referenceMesg: "lap", referenceIndex: 0, timeInHrZone: [1, 2, 3, 4, 5, 6, 7] },
+    ]);
+    expect(config?.basis).toBe("percentMaxHr");
+    expect(config?.belowFirstZoneSeconds).toBe(22);
+    expect(config?.maxHeartRate).toBe(194);
+    // Garmin Connect shows zone 1 as 97-115, zone 3 as 136-154 and zone 5 as 175-194.
+    expect(config?.zones).toEqual([
+      { zone: 1, seconds: 47, minBpm: 97, maxBpm: 115 },
+      { zone: 2, seconds: 656, minBpm: 116, maxBpm: 135 },
+      { zone: 3, seconds: 4684, minBpm: 136, maxBpm: 154 },
+      { zone: 4, seconds: 0, minBpm: 155, maxBpm: 174 },
+      { zone: 5, seconds: 0, minBpm: 175, maxBpm: 194 },
+    ]);
+  });
+
+  it("keeps an unknown basis and reports missing boundaries without guessing", () => {
+    const custom = sessionHrZones([
+      {
+        referenceMesg: "session",
+        referenceIndex: 0,
+        hrCalcType: "somethingNew",
+        timeInHrZone: [0, 1, 2, 3, 4, 5, 0],
+        hrZoneHighBoundary: [95, 118, 139, 152, 170, 188],
+      },
+    ]);
+    expect(custom?.basis).toBe("somethingNew");
+    expect(custom?.zones[4]).toEqual({ zone: 5, seconds: 5, minBpm: 170, maxBpm: 188 });
+
+    const noBounds = sessionHrZones([
+      { referenceMesg: "session", referenceIndex: 0, timeInHrZone: [0, 10, 20, 30, 0, 0, 0] },
+    ]);
+    expect(noBounds?.zones).toEqual([]);
+    expect(noBounds?.belowFirstZoneSeconds).toBe(0);
+  });
+
+  it("returns nothing without a session message", () => {
+    expect(sessionHrZones([{ referenceMesg: "lap", referenceIndex: 0, timeInHrZone: [1, 2] }])).toBeNull();
+    expect(sessionHrZones(undefined)).toBeNull();
   });
 });
 
